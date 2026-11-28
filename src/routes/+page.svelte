@@ -30,7 +30,10 @@
 	type Stroke = { id: number; pts: number[] }; // flat [x0, y0, x1, y1, ...] in board units
 	let tool = $state<Tool>('move');
 	let strokes = $state<Stroke[]>([]);
-	const inking = new Map<number, Stroke>();
+	// pointerId -> stroke being drawn, or null when that pointer is erasing
+	const inking = new Map<number, Stroke | null>();
+	// Once an Apple Pencil touches the board, the pencil inks and fingers only move pieces.
+	let pencilSeen = $state(false);
 	const INK = '#e63946';
 	const INK_W = 6;
 	const ERASE_R = 18;
@@ -322,23 +325,32 @@
 		if (t !== 'move') selectedId = null;
 	}
 
+	// Capture-phase handler on the board: decides whether this pointer inks or falls
+	// through to the normal piece drag. Pencil always inks (eraser if that tool is on);
+	// fingers/mouse ink only when a drawing tool is picked and no pencil has been used.
 	function onInkDown(e: PointerEvent) {
+		if ((e.target as Element).closest?.('.palette, .tools, button')) return;
+		if (e.pointerType === 'mouse' && e.button !== 0) return;
+		if (e.pointerType === 'pen') pencilSeen = true;
+		const inks = e.pointerType === 'pen' || (tool !== 'move' && !(e.pointerType === 'touch' && pencilSeen));
+		if (!inks) return;
 		e.preventDefault();
-		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+		e.stopPropagation();
+		board.setPointerCapture(e.pointerId);
 		const w = toWorld(e);
 		if (tool === 'eraser') {
 			erase(w.x, w.y);
-			inking.set(e.pointerId, { id: -1, pts: [] });
+			inking.set(e.pointerId, null);
 			return;
 		}
 		strokes.push({ id: nextId++, pts: [w.x, w.y, w.x + 0.1, w.y] });
 		inking.set(e.pointerId, strokes[strokes.length - 1]); // keep the reactive proxy
 	}
 	function onInkMove(e: PointerEvent) {
+		if (!inking.has(e.pointerId)) return;
 		const st = inking.get(e.pointerId);
-		if (!st) return;
 		const w = toWorld(e);
-		if (tool === 'eraser') return erase(w.x, w.y);
+		if (!st) return erase(w.x, w.y);
 		const n = st.pts.length;
 		if (Math.hypot(w.x - st.pts[n - 2], w.y - st.pts[n - 1]) < 2 / zoom) return;
 		st.pts.push(w.x, w.y);
@@ -367,7 +379,11 @@
 	}
 </script>
 
-<svelte:window onpointermove={onMove} onpointerup={onUp} onpointercancel={onUp} />
+<svelte:window
+	onpointermove={(e) => (inking.has(e.pointerId) ? onInkMove(e) : onMove(e))}
+	onpointerup={(e) => (inking.has(e.pointerId) ? onInkUp(e) : onUp(e))}
+	onpointercancel={(e) => (inking.has(e.pointerId) ? onInkUp(e) : onUp(e))}
+/>
 
 <div class="app">
 	<header>
@@ -443,7 +459,7 @@
 	</header>
 
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<div class="board" bind:this={board} onpointerdown={onBoardDown}>
+	<div class="board" bind:this={board} onpointerdown={onBoardDown} onpointerdowncapture={onInkDown}>
 		{#if pieces.length === 0}
 			<div class="empty">
 				<div>
@@ -470,16 +486,9 @@
 			</svg>
 		</div>
 
-		{#if tool !== 'move'}
-			<!-- svelte-ignore a11y_no_static_element_interactions -->
-			<div
-				class="inklayer"
-				class:eraser={tool === 'eraser'}
-				onpointerdown={onInkDown}
-				onpointermove={onInkMove}
-				onpointerup={onInkUp}
-				onpointercancel={onInkUp}
-			></div>
+		{#if tool !== 'move' && !pencilSeen}
+			<!-- covers the pieces so mouse/finger ink instead of dragging; input handled by onInkDown -->
+			<div class="inklayer" class:eraser={tool === 'eraser'}></div>
 		{/if}
 
 		<div class="palette" role="radiogroup" aria-label="Tool">
